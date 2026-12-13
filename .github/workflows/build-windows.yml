@@ -1,0 +1,50 @@
+name: Build Windows program
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build ClothShop.exe
+        run: >
+          pyinstaller --noconfirm --onedir --name ClothShop
+          --add-data "shopapp/static;shopapp/static"
+          --collect-submodules uvicorn
+          run.py
+      - name: Smoke test the built program
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\ClothShop\ClothShop.exe -ArgumentList "--no-browser","--port","8123","--data","$env:RUNNER_TEMP\shopdata" -PassThru
+          Start-Sleep -Seconds 8
+          $r = Invoke-RestMethod http://localhost:8123/api/status
+          if (-not $r.setup_needed) { throw "unexpected status" }
+          (Invoke-WebRequest http://localhost:8123/).Content | Select-String "Cloth Shop"
+          Stop-Process -Id $p.Id
+      - name: Add start instructions
+        shell: pwsh
+        run: Copy-Item README.md dist\ClothShop\README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClothShop-windows
+          path: dist/ClothShop

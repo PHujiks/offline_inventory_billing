@@ -1,0 +1,9 @@
+{
+  "name": "Cloth Shop",
+  "short_name": "Shop",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f6f8",
+  "theme_color": "#1f5f8b",
+  "icons": [{"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml"}]
+}
