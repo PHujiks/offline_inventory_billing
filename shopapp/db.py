@@ -127,7 +127,102 @@ CREATE TABLE IF NOT EXISTS payments (
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_payments_party ON payments(party_id);
+
+-- Customer returns (credit notes) against a bill.
+CREATE TABLE IF NOT EXISTS returns (
+    id INTEGER PRIMARY KEY,
+    note_no TEXT NOT NULL UNIQUE,
+    sale_id INTEGER NOT NULL REFERENCES sales(id),
+    return_date TEXT NOT NULL,
+    customer_id INTEGER REFERENCES parties(id),
+    taxable REAL NOT NULL DEFAULT 0,
+    cgst REAL NOT NULL DEFAULT 0,
+    sgst REAL NOT NULL DEFAULT 0,
+    igst REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0,
+    refunded REAL NOT NULL DEFAULT 0,
+    refund_mode TEXT DEFAULT 'cash',
+    reason TEXT DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS return_items (
+    id INTEGER PRIMARY KEY,
+    return_id INTEGER NOT NULL REFERENCES returns(id),
+    sale_item_id INTEGER NOT NULL REFERENCES sale_items(id),
+    bundle_id INTEGER REFERENCES bundles(id),
+    code TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    hsn TEXT DEFAULT '',
+    meters REAL NOT NULL,
+    rate REAL NOT NULL,
+    gst_rate REAL NOT NULL,
+    taxable REAL NOT NULL,
+    tax REAL NOT NULL
+);
+
+-- Cloth sent back to a supplier (debit note).
+CREATE TABLE IF NOT EXISTS supplier_returns (
+    id INTEGER PRIMARY KEY,
+    return_date TEXT NOT NULL,
+    supplier_id INTEGER NOT NULL REFERENCES parties(id),
+    bundle_id INTEGER NOT NULL REFERENCES bundles(id),
+    meters REAL NOT NULL,
+    amount REAL NOT NULL,
+    tax REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL,
+    note TEXT DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY,
+    exp_date TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'other',
+    amount REAL NOT NULL,
+    mode TEXT DEFAULT 'cash',
+    note TEXT DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS stock_adjustments (
+    id INTEGER PRIMARY KEY,
+    bundle_id INTEGER NOT NULL REFERENCES bundles(id),
+    change_m REAL NOT NULL,
+    reason TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- Every change anyone makes, so a wrong entry can always be traced.
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    user_id INTEGER,
+    user_name TEXT DEFAULT '',
+    action TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    entity_id INTEGER,
+    detail TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
 """
+
+# Columns added after the first version. Added on start if missing.
+MIGRATIONS = [
+    ("sales", "cancel_reason", "TEXT DEFAULT ''"),
+    ("sales", "replaced_by", "INTEGER"),
+    ("sales", "customer_phone", "TEXT DEFAULT ''"),
+    ("purchases", "cancelled", "INTEGER NOT NULL DEFAULT 0"),
+    ("payments", "deleted", "INTEGER NOT NULL DEFAULT 0"),
+    ("payments", "return_id", "INTEGER"),
+    ("bundles", "label_printed", "INTEGER NOT NULL DEFAULT 0"),
+]
+
 
 DEFAULT_SETTINGS = {
     "shop_name": "My Cloth Shop",
@@ -141,6 +236,7 @@ DEFAULT_SETTINGS = {
     "backup_dir": "",
     "default_gst_rate": "5",
     "default_hsn": "5208",
+    "bill_size": "a4",
     "code_prefixes": '{"shirt":"S","pant":"P","kurta":"K","ladies":"L","other":"X"}',
 }
 
@@ -151,13 +247,38 @@ class Database:
     def __init__(self, path: str):
         self.path = path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._open()
+
+    def _open(self):
+        self.conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
+        for table, col, decl in MIGRATIONS:
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         for k, v in DEFAULT_SETTINGS.items():
             self.conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+
+    def restore_from(self, src_path: str):
+        """Replace all data with a backup file. Caller makes a safety backup first."""
+        check = sqlite3.connect(src_path)
+        try:
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"bundles", "sales", "parties", "users"} <= tables:
+                raise ValueError("this is not a shop backup file")
+            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("backup file is damaged")
+        finally:
+            check.close()
+        with _lock:
+            src = sqlite3.connect(src_path)
+            src.backup(self.conn)
+            src.close()
+            self.conn.close()
+            self._open()
 
     # All writes go through a single lock so several phones can't interleave a sale.
     def tx(self):

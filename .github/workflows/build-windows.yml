@@ -35,11 +35,15 @@ jobs:
       - name: Smoke test the built program
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\ClothShop\ClothShop.exe -ArgumentList "--no-browser","--port","8123","--data","$env:RUNNER_TEMP\shopdata" -PassThru
-          Start-Sleep -Seconds 8
+          $p = Start-Process -FilePath dist\ClothShop\ClothShop.exe -ArgumentList "--no-browser","--port","8123","--https-port","8124","--data","$env:RUNNER_TEMP\shopdata" -PassThru
+          Start-Sleep -Seconds 10
           $r = Invoke-RestMethod http://localhost:8123/api/status
           if (-not $r.setup_needed) { throw "unexpected status" }
           (Invoke-WebRequest http://localhost:8123/).Content | Select-String "Cloth Shop"
+          $s = Invoke-RestMethod -SkipCertificateCheck https://localhost:8124/api/status
+          if (-not $s.setup_needed) { throw "https not working" }
+          (Invoke-WebRequest http://localhost:8123/static/vendor/jsQR.js).StatusCode
+          (Invoke-WebRequest http://localhost:8123/shop-ca.crt).StatusCode
           Stop-Process -Id $p.Id
       - name: Add start instructions
         shell: pwsh

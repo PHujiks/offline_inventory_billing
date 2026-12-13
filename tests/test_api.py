@@ -122,7 +122,8 @@ def test_sale_reduces_stock_and_udhaar(client):
     assert bal == sale["total"] - 1000
 
     # cancel puts stock and balance back
-    assert client.post(f"/api/sales/{sale['id']}/cancel").status_code == 200
+    assert client.post(f"/api/sales/{sale['id']}/cancel", json={}).status_code == 400  # reason needed
+    assert client.post(f"/api/sales/{sale['id']}/cancel", json={"reason": "wrong customer"}).status_code == 200
     assert client.get(f"/api/bundles/{k1['id']}").json()["remaining_m"] == 30
     assert client.get(f"/api/parties/{cust}").json()["balance"] == 0
 
@@ -158,4 +159,4 @@ def test_invoice_numbers_sequential(client):
 def test_backup(client, tmp_path):
     r = client.post("/api/backup")
     assert r.status_code == 200
-    assert r.json()["path"].endswith(".db")
+    assert r.json()["paths"][0].endswith(".db")
